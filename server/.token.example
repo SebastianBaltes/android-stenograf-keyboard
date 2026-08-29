@@ -1,0 +1,4 @@
+# Ein zufaelliges Geheimnis, das Client und Dienst teilen. Erzeugen mit:
+#   openssl rand -hex 16 > .token
+# Diese Datei nach `.token` kopieren und den Wert ersetzen.
+CHANGEME

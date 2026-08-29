@@ -1,0 +1,7 @@
+# Getestet mit Python 3.12 auf Ubuntu, CUDA 12.
+# faster-whisper zieht ctranslate2 und av (PyAV) mit -- damit dekodiert der
+# Dienst WebM/Opus direkt aus dem Puffer, ohne ffmpeg-Subprozess.
+fastapi==0.141.1
+uvicorn==0.52.4
+python-multipart==0.0.32
+faster-whisper==1.2.1

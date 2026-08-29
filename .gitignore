@@ -1,0 +1,26 @@
+# Geheimnisse und Eigenes -- gehoeren zur Installation, nicht zum Programm.
+server/.token
+android/local.properties
+local.properties
+
+# Diktate bleiben auf dem eigenen Rechner.
+server/recordings/
+*.webm
+*.m4a
+*.ogg
+*.wav
+
+# Build-Ergebnisse
+build/
+.gradle/
+*.apk
+*.aab
+.venv/
+__pycache__/
+*.pyc
+
+# Arbeitsumgebung
+.idea/
+.vscode/
+.uploads/
+CLAUDE.md

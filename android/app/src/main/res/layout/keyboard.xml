@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keine Dauerleiste: nur das Tastenfeld. Die Statuszeile legt sich beim
+     Diktieren kurz darueber und verschwindet wieder. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#0E1013">
+
+    <FrameLayout
+        android:id="@+id/keypad"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:visibility="gone"
+        android:clickable="true"
+        android:focusable="false"
+        android:orientation="vertical"
+        android:background="#FF141820"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp" />
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:visibility="gone"
+        android:background="#FF141820"
+        android:gravity="center"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:paddingTop="7dp"
+        android:paddingBottom="7dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:textColor="#C9D1DC"
+        android:textSize="12sp" />
+</FrameLayout>

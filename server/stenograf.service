@@ -1,0 +1,20 @@
+# systemd --user, kein root noetig. Linger ist fuer den Nutzer eingeschaltet,
+# darum startet die Unit auch ohne Anmeldung beim Hochfahren.
+#   Ziel: ~/.config/systemd/user/stenograf.service
+[Unit]
+Description=Stenograf — Spracherkennung und semantische Korrektur
+After=network-online.target ollama.service
+Wants=network-online.target
+Requires=ollama.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/stenograf
+ExecStart=%h/stenograf/run-fg.sh
+Restart=always
+RestartSec=5
+# Modelle laden dauert; nicht als Fehlstart werten.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

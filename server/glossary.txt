@@ -1,0 +1,3 @@
+Stenograf, Whisper, faster-whisper, ollama, ASR, Tailscale, Tailnet,
+Android, Gboard, Daemon, Endpunkt, Latenz, Token, Prompt, Repository,
+Commit, Deploy, Frontend, Backend, Python, Kotlin, systemd, ffmpeg.

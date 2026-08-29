@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Stenograf</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36;
+    --fg: #e6e9ef; --dim: #8b93a5; --accent: #4a9eff; --rec: #ff4a5e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; min-height: 100dvh;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 18px; border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  header .status { margin-left: auto; font-size: 12px; color: var(--dim); }
+  main { flex: 1; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+  .out {
+    flex: 1; min-height: 180px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+    font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-y: auto;
+  }
+  .out:empty::before { content: "Noch nichts diktiert."; color: var(--dim); }
+  .raw {
+    font-size: 13px; color: var(--dim); line-height: 1.5;
+    border-left: 2px solid var(--line); padding-left: 10px; display: none;
+  }
+  .raw.show { display: block; }
+  .raw::before { content: "roh: "; color: #5d6577; }
+  .timing { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; min-height: 18px; }
+  .timing b { color: var(--accent); font-weight: 600; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select, button.small, input[type=text] {
+    background: var(--panel); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 9px; padding: 9px 12px; font-size: 14px; font-family: inherit;
+  }
+  input[type=text] { flex: 1; min-width: 140px; }
+  label.chk { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--dim); }
+  footer { padding: 8px 18px 22px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #rec {
+    width: 96px; height: 96px; border-radius: 50%; border: none;
+    background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
+    cursor: pointer; transition: transform .12s, background .2s;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #rec:active { transform: scale(.94); }
+  #rec.on { background: var(--rec); animation: pulse 1.4s ease-in-out infinite; }
+  #rec:disabled { background: var(--line); color: var(--dim); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 14px rgba(255,74,94,.12); } }
+  .hint { font-size: 12px; color: var(--dim); text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stenograf</h1>
+  <span class="status" id="status">bereit</span>
+</header>
+
+<main>
+  <div class="out" id="out"></div>
+  <div class="raw" id="raw"></div>
+  <div class="timing" id="timing"></div>
+  <div class="row">
+    <select id="lang">
+      <option value="de">Deutsch</option>
+      <option value="ru">Russisch</option>
+      <option value="en">Englisch</option>
+      <option value="">automatisch</option>
+    </select>
+    <button class="small" id="copy">Kopieren</button>
+    <button class="small" id="clear">Leeren</button>
+    <label class="chk"><input type="checkbox" id="sem" checked> Semantik</label>
+    <label class="chk"><input type="checkbox" id="save" checked> sichern</label>
+  </div>
+  <div class="row">
+    <input type="text" id="note" placeholder="Notiz zur Aufnahme (optional, hilft beim Auswerten)">
+  </div>
+</main>
+
+<footer>
+  <button id="rec">Sprechen</button>
+  <div class="hint" id="hint">Tippen zum Starten, nochmal zum Beenden.</div>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = location.origin;
+
+// Token kommt einmalig ueber den URL-Hash (#t=...) und bleibt dann lokal.
+let token = localStorage.getItem("steno_token") || "";
+const m = location.hash.match(/t=([a-f0-9]+)/);
+if (m) { token = m[1]; localStorage.setItem("steno_token", token);
+         history.replaceState(null, "", location.pathname); }
+
+let rec = null, chunks = [], stream = null, tStop = 0;
+
+async function getStream() {
+  if (stream && stream.active) return stream;
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true,
+             autoGainControl: true }
+  });
+  return stream;
+}
+
+function pickMime() {
+  for (const t of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"])
+    if (MediaRecorder.isTypeSupported(t)) return t;
+  return "";
+}
+
+async function start() {
+  try {
+    const s = await getStream();
+    chunks = [];
+    rec = new MediaRecorder(s, { mimeType: pickMime(), audioBitsPerSecond: 32000 });
+    rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = upload;
+    rec.start();
+    $("rec").classList.add("on"); $("rec").textContent = "Fertig";
+    $("status").textContent = "nimmt auf";
+    $("hint").textContent = "Sprich. Nochmal tippen, wenn du fertig bist.";
+  } catch (e) {
+    $("status").textContent = "kein Mikrofon";
+    $("hint").textContent = "Zugriff verweigert: " + e.message;
+  }
+}
+
+function stop() {
+  if (!rec || rec.state === "inactive") return;
+  tStop = performance.now();
+  rec.stop();
+  $("rec").classList.remove("on"); $("rec").textContent = "Sprechen";
+  $("rec").disabled = true;
+  $("status").textContent = "erkennt";
+  $("hint").textContent = "";
+}
+
+async function upload() {
+  const blob = new Blob(chunks, { type: chunks[0]?.type || "audio/webm" });
+  const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+  const fd = new FormData();
+  fd.append("audio", blob, "diktat." + ext);
+  fd.append("language", $("lang").value);
+  if ($("save").checked) fd.append("save", "1");
+  if ($("note").value) fd.append("note", $("note").value);
+
+  try {
+    const ep = $("sem").checked ? "/dictate" : "/transcribe";
+    const r = await fetch(API + ep, {
+      method: "POST", body: fd,
+      headers: token ? { Authorization: "Bearer " + token } : {}
+    });
+    if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 120));
+    const d = await r.json();
+    const wall = (performance.now() - tStop) / 1000;
+
+    $("out").textContent += (($("out").textContent && d.text) ? "\n\n" : "") + d.text;
+    $("out").scrollTop = $("out").scrollHeight;
+    const t = d.timing;
+    if (d.raw_text && d.raw_text !== d.text) {
+      $("raw").textContent = d.raw_text; $("raw").classList.add("show");
+    } else { $("raw").classList.remove("show"); }
+    $("timing").innerHTML =
+      `<b>${wall.toFixed(2)} s</b> bis zum Text &nbsp;·&nbsp; ${t.audio_s} s Audio &nbsp;·&nbsp; ` +
+      `ASR ${t.asr_s} s` + (t.llm_s != null ? ` + LLM ${t.llm_s} s` : ` (RTF ${t.rtf})`) +
+      ` &nbsp;·&nbsp; ${(d.bytes/1024).toFixed(0)} kB &nbsp;·&nbsp; ${d.language}` +
+      (d.llm && d.llm.error ? ` &nbsp;·&nbsp; <span style="color:#ff8b6a">Stufe 2: ${d.llm.error.slice(0,60)}</span>` : "") +
+      (d.saved ? ` &nbsp;·&nbsp; gesichert ${d.saved}` : "");
+    $("status").textContent = "bereit";
+  } catch (e) {
+    $("status").textContent = "Fehler";
+    $("timing").textContent = String(e.message || e);
+  } finally {
+    $("rec").disabled = false;
+    $("hint").textContent = "Tippen zum Starten, nochmal zum Beenden.";
+  }
+}
+
+$("rec").onclick = () => (rec && rec.state === "recording") ? stop() : start();
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText($("out").textContent);
+  $("status").textContent = "kopiert";
+  setTimeout(() => $("status").textContent = "bereit", 1200);
+};
+$("clear").onclick = () => { $("out").textContent = ""; $("timing").textContent = "";
+  $("raw").textContent = ""; $("raw").classList.remove("show"); };
+
+// Leertaste als Push-to-talk am Desktop.
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target.tagName !== "INPUT" && !e.repeat) {
+    e.preventDefault(); if (!rec || rec.state !== "recording") start();
+  }
+});
+document.addEventListener("keyup", e => {
+  if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); stop(); }
+});
+</script>
+</body>
+</html>

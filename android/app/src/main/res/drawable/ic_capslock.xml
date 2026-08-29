@@ -1,0 +1,9 @@
+<!-- Feststeller: derselbe Pfeil, unterstrichen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2 L21,11 L16,11 L16,16 L8,16 L8,11 L3,11 Z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M8,19 L16,19 L16,22 L8,22 Z" />
+</vector>

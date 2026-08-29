@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stenograf</string>
+    <string name="ready">bereit</string>
+    <string name="speak">Sprechen</string>
+    <string name="stop">Fertig</string>
+</resources>

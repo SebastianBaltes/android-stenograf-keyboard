@@ -1,0 +1,15 @@
+# Stufe 2 haengt daran. Entpacktes Binary in ~/ollama, kein Systempaket.
+#   Ziel: ~/.config/systemd/user/ollama.service
+[Unit]
+Description=ollama — lokale Sprachmodelle für Stenograf
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ollama
+ExecStart=%h/ollama/bin/ollama serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
