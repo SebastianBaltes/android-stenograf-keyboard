@@ -101,6 +101,7 @@ Alles über Umgebungsvariablen, Vorgabewerte in Klammern:
 | `STENO_LLM` (`qwen3:8b`)                              | Modell für Stufe 2                                   |
 | `STENO_OLLAMA` (`http://127.0.0.1:11434`)             | Adresse von ollama                                   |
 | `STENO_TOKEN`                                         | Bearer-Token; leer heißt **keine** Authentifizierung |
+| `STENO_TOKENS` (`server/tokens.txt`)                  | ein Token je Konsument, siehe unten |
 | `STENO_GLOSSARY` (`server/glossary.txt`)              | Fachvokabular, siehe unten                           |
 | `STENO_RECORDINGS` (`server/recordings/`)             | Ablage für gespeicherte Diktate                      |
 | `STENO_HOST` / `STENO_PORT` (`0.0.0.0` / `8760`)      | Adresse des Dienstes                                 |
@@ -111,6 +112,30 @@ eigener Begriffe — Produktnamen, Rechnernamen, Bezeichner. Sie geht als
 `initial_prompt` in die Erkennung und außerdem in Stufe 2. Whisper deckelt
 bei 224 Tokens, die Datei bleibt deshalb kurz; sie wird bei jedem Request neu
 gelesen, Nachtragen wirkt also ohne Neustart.
+
+## Mehrere Projekte am selben Dienst
+
+Der Dienst ist auf mehrere Nutzer ausgelegt: die Routen laufen in einem
+Threadpool, und nur die GPU-Arbeit selbst ist durch einen Semaphor
+serialisiert. Ein langes Diktat blockiert also nicht den ganzen Dienst,
+sondern nur die nächste Erkennung — und wie lange die gewartet hat, steht als
+`queue_s` in der Antwort.
+
+    Drei Transkriptionen gleichzeitig, dieselbe Aufnahme (7,9 s Audio):
+      Lauf 1: Schlange 0,000 s, ASR 0,441 s
+      Lauf 2: Schlange 0,441 s, ASR 0,296 s
+      Lauf 3: Schlange 0,737 s, ASR 0,295 s
+      /health nebenher: 0,001 s
+
+Jeder Konsument bekommt ein eigenes Token in `server/tokens.txt`
+(`name:token` je Zeile, Vorlage in `tokens.txt.example`). Das hat zwei
+Vorteile gegenüber einem geteilten Geheimnis: im Log steht, wer aufgerufen hat
+(`[newpulous] polish mode=off …`), und ein einzelner Zugang lässt sich
+streichen, ohne alle anderen anzufassen. Die Datei wird bei jedem Request neu
+gelesen — Eintragen und Streichen wirken ohne Neustart.
+
+`STENO_TOKEN` bleibt daneben gültig und heißt im Log `default`, damit
+bestehende Clients beim Umstieg nicht abreißen.
 
 ## Tastatur bauen und installieren
 
@@ -233,9 +258,11 @@ Mehr dazu, samt gelöster Android-Fallstricke, in [docs/STAND.md](docs/STAND.md)
 ## Datenschutz
 
 Audio und Text gehen ausschließlich an den eigenen Dienst; beteiligt sind
-weder ein Cloud-Anbieter noch ein Konto. Der Dienst ist über ein gemeinsames
-Bearer-Token geschützt — ohne `STENO_TOKEN` ist er **offen**, wer ihn ins
-offene Netz stellt, sollte das bedenken. Mit `save=1` gespeicherte Diktate
+weder ein Cloud-Anbieter noch ein Konto. Die Routen sind über Bearer-Tokens
+geschützt — sind weder `STENO_TOKEN` noch `tokens.txt` gesetzt, ist der Dienst
+**offen**, wer ihn ins offene Netz stellt, sollte das bedenken. `GET /health`
+antwortet bewusst ohne Token, damit Monitoring ohne Geheimnis auskommt; es
+verrät die Modellnamen, sonst nichts. Mit `save=1` gespeicherte Diktate
 bleiben als Audiodateien auf dem Rechner liegen; `recordings/` ist bewusst
 nicht eingecheckt.
 

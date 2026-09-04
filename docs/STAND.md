@@ -56,6 +56,27 @@ Vordergrund-Fassung für systemd. ollama liegt als entpacktes Binary in
 Stufe-2-Latenz skaliert mit der Textlänge: kurze Diktate 0,2–0,5 s.
 Kaltstart nach 60 min Pause: ~5 s Modell-Ladezeit (`keep_alive: 60m`).
 
+## Mehrere Konsumenten (04.09.2026)
+
+Vorher hing der ganze Dienst an einem Request: die Routen waren `async def`,
+riefen darin aber blockierend `model.transcribe()` bzw. `urllib` auf, womit
+der Event-Loop stand. Gemessen: `/health` allein 0,058 s, während eines
+`/polish` **2,19 s**.
+
+Jetzt sind alle Routen `def` -- FastAPI führt sie damit im Threadpool aus --
+und nur die GPU-Arbeit liegt hinter `threading.Semaphore(1)`. Der Generator
+aus `transcribe()` wird noch innerhalb des Semaphors geleert, sonst läuft die
+eigentliche Rechnung ausserhalb davon. Nachher: `/health` während `/polish`
+0,056 s; drei parallele Transkriptionen warten 0,000 / 0,441 / 0,737 s in der
+Schlange, was genau den ASR-Zeiten der Vorgänger entspricht. Die Wartezeit
+steht als `queue_s` in der Antwort.
+
+`tokens.txt` (`name:token` je Zeile) gibt jedem Projekt ein eigenes Token;
+`check_token()` liefert den Namen zurück, der im Log vor jeder Zeile steht.
+Vergleich über `hmac.compare_digest`. `STENO_TOKEN` bleibt als `default`
+gültig. `/health` prüft weiterhin nichts -- das war schon vorher so und ist
+für Monitoring gewollt.
+
 ## Korrekturstufen (`mode`, seit 29.08.2026)
 
 `/dictate` und `/polish` nehmen `mode` entgegen, Vorgabe `strong`:
