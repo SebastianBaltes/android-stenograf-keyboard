@@ -142,6 +142,7 @@ lässt.
 | Buchstabe halten  | Zweitbelegung (`a`→`ä`, `s`→`ß`, `e`→`€`, `ь`→`ъ`)            |
 | Leertaste halten  | zu einer anderen Tastatur wechseln                            |
 | Umschalt doppelt  | Feststelltaste                                                |
+| `?123` → `=\<`   | zweite Symbolebene; dort liegen `<` und `>` neben der Leertaste |
 | Löschen halten    | wiederholt löschen                                            |
 
 Zeichen erscheinen beim **Aufsetzen** des Fingers, nicht beim Loslassen —
