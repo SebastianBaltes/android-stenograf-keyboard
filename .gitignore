@@ -1,5 +1,6 @@
 # Geheimnisse und Eigenes -- gehoeren zur Installation, nicht zum Programm.
 server/.token
+server/tokens.txt
 android/local.properties
 local.properties
 

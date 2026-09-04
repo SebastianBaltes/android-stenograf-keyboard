@@ -1,0 +1,9 @@
+# Ein Token je Konsument -- so laesst sich im Log zuordnen, wer den Dienst
+# nutzt, und ein einzelner Zugang widerrufen, ohne alle anderen anzufassen.
+# Format: name:token   (Zeilen mit # werden ueberlesen)
+# Token erzeugen: openssl rand -hex 16
+#
+# Die Datei wird bei jedem Request neu gelesen: Eintragen oder Streichen
+# wirkt sofort, ohne Neustart.
+keyboard:CHANGEME
+meinprojekt:CHANGEME

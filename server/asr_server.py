@@ -12,7 +12,9 @@ import io
 import json
 import os
 import time
+import hmac
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -27,6 +29,9 @@ MODEL_NAME = os.environ.get("STENO_MODEL", "large-v3-turbo")
 DEVICE = os.environ.get("STENO_DEVICE", "cuda")
 COMPUTE = os.environ.get("STENO_COMPUTE", "float16")
 TOKEN = os.environ.get("STENO_TOKEN", "")
+# Ein Token je Konsument, damit sich Zugriffe zuordnen und einzeln
+# widerrufen lassen. Format je Zeile: name:token
+TOKENS_PATH = Path(os.environ.get("STENO_TOKENS", Path(__file__).parent / "tokens.txt"))
 GLOSSARY_PATH = Path(os.environ.get("STENO_GLOSSARY", Path(__file__).parent / "glossary.txt"))
 STATIC_DIR = Path(__file__).parent / "static"
 # Testmenge: jedes Diktat landet hier als Audio + JSON. Bleibt auf dem XPS.
@@ -80,9 +85,38 @@ app.add_middleware(
 )
 
 
-def check_token(auth: str | None):
-    if TOKEN and auth != f"Bearer {TOKEN}":
-        raise HTTPException(status_code=401, detail="ungueltiges Token")
+def load_tokens() -> dict[str, str]:
+    """token -> Name des Konsumenten. Bei jedem Request frisch gelesen, damit
+    ein neues Projekt ohne Neustart dazukommt oder verschwindet."""
+    known: dict[str, str] = {}
+    if TOKEN:
+        known[TOKEN] = "default"
+    try:
+        for line in TOKENS_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            name, tok = line.split(":", 1)
+            if tok.strip():
+                known[tok.strip()] = name.strip() or "?"
+    except FileNotFoundError:
+        pass
+    return known
+
+
+def check_token(auth: str | None) -> str:
+    """Liefert den Namen des Aufrufers. Ohne jedes Token ist der Dienst offen --
+    das ist eine bewusste Entscheidung des Betreibers, keine Panne."""
+    known = load_tokens()
+    if not known:
+        return "offen"
+    got = (auth or "").removeprefix("Bearer ").strip()
+    for tok, name in known.items():
+        # Zeitkonstanter Vergleich: ein Dict-Lookup verraet ueber die Laufzeit,
+        # wie viele Zeichen stimmen.
+        if hmac.compare_digest(got, tok):
+            return name
+    raise HTTPException(status_code=401, detail="ungueltiges Token")
 
 
 @app.get("/health")
@@ -98,41 +132,50 @@ def health():
     }
 
 
-@app.post("/transcribe")
-async def transcribe(
-    audio: UploadFile = File(...),
-    language: str | None = Form(None),
-    prompt: str | None = Form(None),
-    save: str | None = Form(None),
-    note: str | None = Form(None),
-    authorization: str | None = Header(None),
-):
-    check_token(authorization)
+# Eine Transkription zur Zeit. Zwei gleichzeitige Laeufe auf derselben GPU
+# machen beide langsamer, statt einen frueher fertigzustellen -- wer wartet,
+# wartet in der Schlange und nicht im Event-Loop.
+_gpu = threading.Semaphore(1)
+
+
+def run_transcribe(raw: bytes, filename: str = "a.webm", language: str | None = None,
+                   prompt: str | None = None, save: str | None = None,
+                   note: str | None = None, who: str = "?",
+                   t_recv: float | None = None) -> dict:
+    """Stufe 1 ohne HTTP-Beiwerk.
+
+    Blockiert waehrend der Erkennung -- gehoert deshalb in einen Worker-Thread
+    und nicht in eine async-Route. FastAPI erledigt das von selbst, solange die
+    aufrufende Route mit `def` und nicht mit `async def` deklariert ist.
+    """
     if state["model"] is None:
         raise HTTPException(status_code=503, detail="Modell nicht geladen")
-
-    t_recv = time.perf_counter()
-    raw = await audio.read()
     if not raw:
         raise HTTPException(status_code=400, detail="leeres Audio")
 
-    # faster-whisper dekodiert per PyAV direkt aus dem Puffer -- WebM/Opus,
-    # M4A, WAV. Kein ffmpeg-Subprozess, das spart einen Prozessstart Latenz.
-    t_start = time.perf_counter()
+    t_recv = time.perf_counter() if t_recv is None else t_recv
+    t_queue = time.perf_counter()
     initial_prompt = prompt if prompt is not None else load_glossary()
-    segments, info = state["model"].transcribe(
-        io.BytesIO(raw),
-        language=language or None,
-        initial_prompt=initial_prompt or None,
-        beam_size=5,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 300},
-        condition_on_previous_text=False,
-    )
-    parts = [
-        {"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()}
-        for s in segments
-    ]
+    with _gpu:
+        t_start = time.perf_counter()
+        # faster-whisper dekodiert per PyAV direkt aus dem Puffer -- WebM/Opus,
+        # M4A, WAV. Kein ffmpeg-Subprozess, das spart einen Prozessstart Latenz.
+        segments, info = state["model"].transcribe(
+            io.BytesIO(raw),
+            language=language or None,
+            initial_prompt=initial_prompt or None,
+            beam_size=5,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 300},
+            condition_on_previous_text=False,
+        )
+        # Gerechnet wird erst beim Iterieren, nicht beim Aufruf: der Generator
+        # muss deshalb noch innerhalb des Semaphors geleert werden.
+        parts = [
+            {"start": round(seg.start, 2), "end": round(seg.end, 2),
+             "text": seg.text.strip()}
+            for seg in segments
+        ]
     t_done = time.perf_counter()
 
     text = " ".join(p["text"] for p in parts).strip()
@@ -145,7 +188,8 @@ async def transcribe(
         "language_probability": round(info.language_probability, 3),
         "timing": {
             "audio_s": round(audio_s, 2),
-            "upload_s": round(t_start - t_recv, 3),
+            "upload_s": round(t_queue - t_recv, 3),
+            "queue_s": round(t_start - t_queue, 3),
             "asr_s": round(asr_s, 3),
             "rtf": round(asr_s / audio_s, 3) if audio_s else None,
         },
@@ -154,7 +198,7 @@ async def transcribe(
     if save and save.lower() not in ("0", "false", ""):
         RECORD_DIR.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        ext = (audio.filename or "a.webm").rsplit(".", 1)[-1][:5] or "webm"
+        ext = (filename or "a.webm").rsplit(".", 1)[-1][:5] or "webm"
         (RECORD_DIR / f"{stamp}.{ext}").write_bytes(raw)
         meta = dict(result, note=note or "", file=f"{stamp}.{ext}")
         (RECORD_DIR / f"{stamp}.json").write_text(
@@ -162,14 +206,31 @@ async def transcribe(
         result["saved"] = stamp
 
     log.info(
-        "%.1fs audio -> %.2fs asr (rtf %.3f) | %s",
-        audio_s, asr_s, asr_s / audio_s if audio_s else 0, text[:80],
+        "[%s] %.1fs audio -> %.2fs asr (rtf %.3f, wartete %.2fs) | %s",
+        who, audio_s, asr_s, asr_s / audio_s if audio_s else 0,
+        result["timing"]["queue_s"], text[:80],
     )
     return result
 
 
+@app.post("/transcribe")
+def transcribe(
+    audio: UploadFile = File(...),
+    language: str | None = Form(None),
+    prompt: str | None = Form(None),
+    save: str | None = Form(None),
+    note: str | None = Form(None),
+    authorization: str | None = Header(None),
+):
+    who = check_token(authorization)
+    t_recv = time.perf_counter()
+    return run_transcribe(audio.file.read(), filename=audio.filename or "a.webm",
+                          language=language, prompt=prompt, save=save, note=note,
+                          who=who, t_recv=t_recv)
+
+
 @app.post("/polish")
-async def polish_only(
+def polish_only(
     text: str = Form(...),
     context: str = Form(""),
     model: str | None = Form(None),
@@ -178,13 +239,16 @@ async def polish_only(
 ):
     """Stufe 2 isoliert -- damit sich die semantische Schicht ohne Mikrofon
     gegen die Testmenge messen laesst."""
-    check_token(authorization)
-    return semantic.polish(text, glossary=load_glossary(), context=context,
-                           model=model, mode=mode)
+    who = check_token(authorization)
+    out = semantic.polish(text, glossary=load_glossary(), context=context,
+                          model=model, mode=mode)
+    log.info("[%s] polish mode=%s %d Zeichen -> %.2fs", who, mode, len(text),
+             out["llm_s"])
+    return out
 
 
 @app.post("/correct")
-async def correct(
+def correct(
     text: str = Form(...),
     context: str = Form(""),
     model: str | None = Form(None),
@@ -196,13 +260,15 @@ async def correct(
     /polish, nur ohne die Diktat-Sonderregeln -- "Komma" und "nein" sind hier
     gewoehnliche Woerter. Identisch zu /polish mit mode=text.
     """
-    check_token(authorization)
-    return semantic.polish(text, glossary=load_glossary(), context=context,
-                           model=model, mode="text")
+    who = check_token(authorization)
+    out = semantic.polish(text, glossary=load_glossary(), context=context,
+                          model=model, mode="text")
+    log.info("[%s] correct %d Zeichen -> %.2fs", who, len(text), out["llm_s"])
+    return out
 
 
 @app.post("/dictate")
-async def dictate(
+def dictate(
     audio: UploadFile = File(...),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
@@ -218,8 +284,11 @@ async def dictate(
     [mode] "off" ueberspringt Stufe 2 vollstaendig -- dann kostet das Diktat
     nur die Erkennung, und der Text kommt so, wie er gesprochen wurde.
     """
-    asr = await transcribe(audio=audio, language=language, prompt=prompt,
-                           save=save, note=note, authorization=authorization)
+    who = check_token(authorization)
+    t_recv = time.perf_counter()
+    asr = run_transcribe(audio.file.read(), filename=audio.filename or "a.webm",
+                         language=language, prompt=prompt, save=save, note=note,
+                         who=who, t_recv=t_recv)
     sem = semantic.polish(asr["text"], glossary=load_glossary(),
                           context=context, model=model, mode=mode)
     asr["raw_text"] = asr["text"]
