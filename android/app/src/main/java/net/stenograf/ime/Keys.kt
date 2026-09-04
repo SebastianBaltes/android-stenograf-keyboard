@@ -45,14 +45,22 @@ object Keys {
     private fun del(w: Float) = Key("⌫", type = KeyType.BACKSPACE, weight = w, special = true)
 
     /** Untere Reihe: in jeder Ebene gleich, nur die Umschalttaste wechselt.
-     *  Das Mikrofon sitzt dort, wo Gboard die Emoji-Taste hat. */
-    private fun bottom(label: String, target: Int) = listOf(
+     *  Das Mikrofon sitzt dort, wo Gboard die Emoji-Taste hat.
+     *  [left] und [right] sind die Tasten neben der Leertaste -- ueberall
+     *  Komma und Punkt, nur in der zweiten Symbolebene die spitzen Klammern,
+     *  wie bei Gboard. */
+    private fun bottom(
+        label: String,
+        target: Int,
+        left: Key = Key(",", ",", ";", 0.9f, special = true),
+        right: Key = Key(".", ".", "…", 0.9f, special = true),
+    ) = listOf(
         Key(label, type = KeyType.LAYER, target = target, weight = 1.4f,
             special = true, round = true),
-        Key(",", ",", ";", 0.9f, special = true),
+        left,
         Key("🎤", type = KeyType.MIC, weight = 0.9f),
         Key("", " ", weight = 3.9f, type = KeyType.SPACE),
-        Key(".", ".", "…", 0.9f, special = true),
+        right,
         Key("⏎", type = KeyType.ENTER, weight = 1.4f, special = true, round = true),
     )
 
@@ -69,7 +77,9 @@ object Keys {
             chars("£¥\$¢^°={}\\"),
             listOf(Key("?123", type = KeyType.LAYER, target = SYM1, weight = 1.5f,
                 special = true)) + chars("%©®™✓[]") + listOf(del(1.5f)),
-            bottom("ABC", LETTERS),
+            bottom("ABC", LETTERS,
+                left = Key("<", "<", "\u2264", 0.9f, special = true),
+                right = Key(">", ">", "\u2265", 0.9f, special = true)),
         )
         else -> when (lang) {
             // Kyrillisch hat elf Tasten pro Reihe, darum schmalere Umschalt-

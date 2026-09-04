@@ -23,8 +23,8 @@ android {
         // OGG/Opus in MediaRecorder gibt es ab API 29.
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8"
+        versionCode = 9
+        versionName = "0.9"
 
         buildConfigField("String", "DEFAULT_URL", "\"${localProp("steno.url")}\"")
         buildConfigField("String", "DEFAULT_TOKEN", "\"${localProp("steno.token")}\"")

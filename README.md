@@ -31,19 +31,19 @@ Genau dort liegt der Hebel dieses Projekts.
 
 ## Aufbau
 
-    Android-Tastatur ──HTTPS (eigenes Netz)──> Dienst auf dem ASR-Rechner
-                                                ├─ Stufe 1: faster-whisper
-                                                │            large-v3-turbo, CUDA
-                                                └─ Stufe 2: ollama, qwen3:8b
+Android-Tastatur ──HTTPS (eigenes Netz)──> Dienst auf dem ASR-Rechner
+├─ Stufe 1: faster-whisper
+│            large-v3-turbo, CUDA
+└─ Stufe 2: ollama, qwen3:8b
 
 Beide Stufen sind getrennte, austauschbare Teile: die Modellwahl in Stufe 1
 zieht Stufe 2 nicht mit. Stufe 2 lässt sich über `/polish` auch ohne Mikrofon
 testen, Stufe 1 über `/transcribe` ohne Sprachmodell.
 
-    android/   Die Tastatur (Kotlin, InputMethodService)
-    server/    Der Dienst (Python, FastAPI)
-    client/    Aufnahme-Oberfläche im Browser, zum Ausprobieren ohne App
-    docs/      Entwicklungsstand, Messwerte, gelöste Fallstricke
+android/   Die Tastatur (Kotlin, InputMethodService)
+server/    Der Dienst (Python, FastAPI)
+client/    Aufnahme-Oberfläche im Browser, zum Ausprobieren ohne App
+docs/      Entwicklungsstand, Messwerte, gelöste Fallstricke
 
 ## Voraussetzungen
 
@@ -58,7 +58,7 @@ Raspberry Pi 4 brauchte für 11 s Audio 6,7 s mit `tiny` und 15,2 s mit
 HTTP seit Android 9. Der Dienst selbst hört auf Klartext-HTTP; die
 Verschlüsselung übernimmt ein Reverse-Proxy. Mit Tailscale genügt eine Zeile:
 
-    tailscale serve --bg --https=8443 http://127.0.0.1:8760
+tailscale serve --bg --https\=8443 [http://127.0.0.1:8760](http://127.0.0.1:8760)
 
 Damit ist der Dienst unter `https://<rechner>.<tailnet>.ts.net:8443` nur
 innerhalb des eigenen Tailnets erreichbar. Jeder andere HTTPS-Proxy
@@ -66,26 +66,26 @@ innerhalb des eigenen Tailnets erreichbar. Jeder andere HTTPS-Proxy
 
 ## Dienst einrichten
 
-    cd server
-    python3 -m venv .venv
-    .venv/bin/pip install -r requirements.txt
-    openssl rand -hex 16 > .token        # gemeinsames Geheimnis mit der App
-    ./run.sh                             # oder run-fg.sh unter systemd
+cd server
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+openssl rand -hex 16 > .token        # gemeinsames Geheimnis mit der App
+./run.sh                             # oder run-fg.sh unter systemd
 
 Sprachmodell für Stufe 2:
 
-    ollama pull qwen3:8b
+ollama pull qwen3:8b
 
 Prüfen:
 
-    curl -H "Authorization: Bearer $(cat server/.token)" \
-         http://127.0.0.1:8760/health
+curl -H "Authorization: Bearer $(cat server/.token)"&#x20;
+[http://127.0.0.1:8760/health](http://127.0.0.1:8760/health)
 
 Als Dienst dauerhaft laufen lassen (ohne root, per systemd `--user`):
 
-    cp server/stenograf.service server/ollama.service ~/.config/systemd/user/
-    loginctl enable-linger "$USER"       # startet auch ohne Anmeldung
-    systemctl --user enable --now ollama stenograf
+cp server/stenograf.service server/ollama.service \~/.config/systemd/user/
+loginctl enable-linger "$USER"       # startet auch ohne Anmeldung
+systemctl --user enable --now ollama stenograf
 
 Die Units erwarten den Dienst in `~/stenograf` und ollama in `~/ollama`;
 sonst die Pfade darin anpassen.
@@ -94,17 +94,17 @@ sonst die Pfade darin anpassen.
 
 Alles über Umgebungsvariablen, Vorgabewerte in Klammern:
 
-| Variable | Wirkung |
-|---|---|
-| `STENO_MODEL` (`large-v3-turbo`) | Whisper-Modell |
-| `STENO_DEVICE` (`cuda`) / `STENO_COMPUTE` (`float16`) | Rechenwerk und Genauigkeit |
-| `STENO_LLM` (`qwen3:8b`) | Modell für Stufe 2 |
-| `STENO_OLLAMA` (`http://127.0.0.1:11434`) | Adresse von ollama |
-| `STENO_TOKEN` | Bearer-Token; leer heißt **keine** Authentifizierung |
-| `STENO_GLOSSARY` (`server/glossary.txt`) | Fachvokabular, siehe unten |
-| `STENO_RECORDINGS` (`server/recordings/`) | Ablage für gespeicherte Diktate |
-| `STENO_HOST` / `STENO_PORT` (`0.0.0.0` / `8760`) | Adresse des Dienstes |
-| `STENO_APK` | Pfad zur APK, die `GET /app` ausliefert |
+| Variable                                              | Wirkung                                              |
+| ----------------------------------------------------- | ---------------------------------------------------- |
+| `STENO_MODEL` (`large-v3-turbo`)                      | Whisper-Modell                                       |
+| `STENO_DEVICE` (`cuda`) / `STENO_COMPUTE` (`float16`) | Rechenwerk und Genauigkeit                           |
+| `STENO_LLM` (`qwen3:8b`)                              | Modell für Stufe 2                                   |
+| `STENO_OLLAMA` (`http://127.0.0.1:11434`)             | Adresse von ollama                                   |
+| `STENO_TOKEN`                                         | Bearer-Token; leer heißt **keine** Authentifizierung |
+| `STENO_GLOSSARY` (`server/glossary.txt`)              | Fachvokabular, siehe unten                           |
+| `STENO_RECORDINGS` (`server/recordings/`)             | Ablage für gespeicherte Diktate                      |
+| `STENO_HOST` / `STENO_PORT` (`0.0.0.0` / `8760`)      | Adresse des Dienstes                                 |
+| `STENO_APK`                                           | Pfad zur APK, die `GET /app` ausliefert              |
 
 **Fachvokabular:** `server/glossary.txt` ist eine kurze, kommagetrennte Liste
 eigener Begriffe — Produktnamen, Rechnernamen, Bezeichner. Sie geht als
@@ -114,15 +114,15 @@ gelesen, Nachtragen wirkt also ohne Neustart.
 
 ## Tastatur bauen und installieren
 
-    cd android
-    ./gradlew assembleDebug
+cd android
+./gradlew assembleDebug
 
 Adresse und Token trägt man einmalig in den Einstellungen der App ein. Wer
 sie lieber fest einbaut, legt vor dem Bauen `android/local.properties` an
 (nicht eingecheckt):
 
-    steno.url=https://rechner.tailnet.ts.net:8443
-    steno.token=<Inhalt von server/.token>
+steno.url\=https://rechner.tailnet.ts.net:8443
+steno.token\=\<Inhalt von server/.token>
 
 Aufs Handy kommt die APK per Kabel (`adb install -r app-debug.apk`) oder
 über den Browser: der Dienst liefert sie unter `GET /app` aus, wenn
@@ -135,14 +135,14 @@ lässt.
 
 ## Bedienung
 
-| Geste | Wirkung |
-|---|---|
+| Geste             | Wirkung                                                       |
+| ----------------- | ------------------------------------------------------------- |
 | Mikrofon antippen | Aufnahme starten, erneut antippen beendet und schickt sie los |
-| Mikrofon halten | Auswahl für Korrekturstufe und Sprache |
-| Buchstabe halten | Zweitbelegung (`a`→`ä`, `s`→`ß`, `e`→`€`, `ь`→`ъ`) |
-| Leertaste halten | zu einer anderen Tastatur wechseln |
-| Umschalt doppelt | Feststelltaste |
-| Löschen halten | wiederholt löschen |
+| Mikrofon halten   | Auswahl für Korrekturstufe und Sprache                        |
+| Buchstabe halten  | Zweitbelegung (`a`→`ä`, `s`→`ß`, `e`→`€`, `ь`→`ъ`)            |
+| Leertaste halten  | zu einer anderen Tastatur wechseln                            |
+| Umschalt doppelt  | Feststelltaste                                                |
+| Löschen halten    | wiederholt löschen                                            |
 
 Zeichen erscheinen beim **Aufsetzen** des Fingers, nicht beim Loslassen —
 sonst gehen beim schnellen Tippen Anschläge verloren, sobald sich zwei
@@ -156,12 +156,12 @@ Vibration an/aus, Korrekturstufe.
 
 Die Stufe steckt im Formularfeld `mode` und ist auf der Tastatur umschaltbar:
 
-| `mode` | Was passiert | Stufe 2 |
-|---|---|---|
-| `off` | Rohtranskript, Stufe 2 wird übersprungen | 0 s |
-| `light` | Satzzeichen (diktiert und aus dem Sinn), Groß-/Kleinschreibung, Fachbegriffe, Füllwörter raus. Selbstkorrekturen bleiben **stehen** | 0,18–0,45 s |
-| `strong` | zusätzlich Selbstkorrekturen ausführen, Absätze und Listen | 0,6–2,0 s |
-| `text` | **getippter** Text: Rechtschreibung, Grammatik, Ausdruck. Keine Diktat-Regeln — „Komma" und „nein" sind hier gewöhnliche Wörter | 0,2–1,0 s |
+| `mode`   | Was passiert                                                                                                                        | Stufe 2     |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `off`    | Rohtranskript, Stufe 2 wird übersprungen                                                                                            | 0 s         |
+| `light`  | Satzzeichen (diktiert und aus dem Sinn), Groß-/Kleinschreibung, Fachbegriffe, Füllwörter raus. Selbstkorrekturen bleiben **stehen** | 0,18–0,45 s |
+| `strong` | zusätzlich Selbstkorrekturen ausführen, Absätze und Listen                                                                          | 0,6–2,0 s   |
+| `text`   | **getippter** Text: Rechtschreibung, Grammatik, Ausdruck. Keine Diktat-Regeln — „Komma" und „nein" sind hier gewöhnliche Wörter     | 0,2–1,0 s   |
 
 Am selben Satz („nimm den blauen nein den roten knopf punkt"):
 
@@ -177,15 +177,15 @@ auch wenn der Prompt sie verbietet — Beispiele schlagen Regeln.
 Alle POST-Routen nehmen `multipart/form-data` und brauchen den Header
 `Authorization: Bearer <token>`.
 
-| Route | Zweck |
-|---|---|
-| `GET /health` | Modellstatus, verfügbare Sprachmodelle |
-| `POST /transcribe` | Stufe 1 allein (Rohtranskript) |
-| `POST /polish` | Stufe 2 allein (Text rein, Text raus) |
-| `POST /dictate` | beide Stufen: Audio rein, gemeinter Text raus |
-| `POST /correct` | getippten Text korrigieren (= `/polish` mit `mode=text`) |
-| `GET /` | Aufnahme-Oberfläche im Browser |
-| `GET /app` | die Tastatur als APK |
+| Route              | Zweck                                                     |
+| ------------------ | --------------------------------------------------------- |
+| `GET /health`      | Modellstatus, verfügbare Sprachmodelle                    |
+| `POST /transcribe` | Stufe 1 allein (Rohtranskript)                            |
+| `POST /polish`     | Stufe 2 allein (Text rein, Text raus)                     |
+| `POST /dictate`    | beide Stufen: Audio rein, gemeinter Text raus             |
+| `POST /correct`    | getippten Text korrigieren (\= `/polish` mit `mode=text`) |
+| `GET /`            | Aufnahme-Oberfläche im Browser                            |
+| `GET /app`         | die Tastatur als APK                                      |
 
 Felder: `audio`, `language`, `prompt`, `context`, `model`, `mode`, `save`,
 `note`. `context` gibt dem Modell mit, worüber gerade gesprochen wird —
@@ -197,12 +197,12 @@ mehrere Sprachmodelle und stellt vorher/nachher samt Latenz gegenüber.
 
 ## Messwerte
 
-| Aufbau | Audio | Stufe 1 | Stufe 2 | gesamt |
-|---|---|---|---|---|
-| RTX 4070, `large-v3-turbo` | 11 s | 0,22 s | — | — |
-| RTX 4070, beide Stufen | 34 s | 0,67 s | 1,47 s | **2,14 s** |
-| Raspberry Pi 4, `tiny` | 11 s | 6,7 s | — | — |
-| Raspberry Pi 4, `base` | 11 s | 15,2 s | — | — |
+| Aufbau                     | Audio | Stufe 1 | Stufe 2 | gesamt     |
+| -------------------------- | ----- | ------- | ------- | ---------- |
+| RTX 4070, `large-v3-turbo` | 11 s  | 0,22 s  | —       | —          |
+| RTX 4070, beide Stufen     | 34 s  | 0,67 s  | 1,47 s  | **2,14 s** |
+| Raspberry Pi 4, `tiny`     | 11 s  | 6,7 s   | —       | —          |
+| Raspberry Pi 4, `base`     | 11 s  | 15,2 s  | —       | —          |
 
 Stufe 2 skaliert mit der Textlänge; kurze Diktate liegen bei 0,2–0,5 s. Nach
 einer Stunde Pause kostet der Kaltstart etwa 5 s Modell-Ladezeit.

@@ -170,6 +170,17 @@ Was fehlt gegenüber Gboard: Wortvorschläge, Autokorrektur, Wischen.
 Token und Adresse kommen aus `local.properties` (siehe README), in der App
 überschreibbar.
 
+### Spitze Klammern (0.9)
+
+`<` und `>` fehlten ganz. Sie sitzen jetzt in der zweiten Symbolebene links
+und rechts der Leertaste, wo Gboard sie auch hat -- dort, wo in den anderen
+Ebenen Komma und Punkt stehen. `bottom()` nimmt die beiden Tasten neben der
+Leertaste dafuer als Parameter; langer Druck gibt `≤` und `≥`.
+Im Emulator geprueft: Ebene zeigt beide Tasten, beide schreiben.
+
+Die Vorschau in den Einstellungen taugt fuer solche Tests nicht -- dort ist
+`onKey` null, also wechselt sie die Ebene nicht. Es braucht ein echtes Feld.
+
 ### Anschlagverhalten (0.8)
 
 Beim schnellen Tippen gingen Buchstaben verloren: „n" halten, „e" tippen — das
