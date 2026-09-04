@@ -116,10 +116,10 @@ gelesen, Nachtragen wirkt also ohne Neustart.
 ## Mehrere Projekte am selben Dienst
 
 Der Dienst ist auf mehrere Nutzer ausgelegt: die Routen laufen in einem
-Threadpool, und nur die GPU-Arbeit selbst ist durch einen Semaphor
-serialisiert. Ein langes Diktat blockiert also nicht den ganzen Dienst,
-sondern nur die nächste Erkennung — und wie lange die gewartet hat, steht als
-`queue_s` in der Antwort.
+Threadpool, und nur die eigentliche Rechenarbeit ist serialisiert. Ein langes
+Diktat blockiert also nicht den ganzen Dienst, sondern nur die nächste
+Erkennung — und wie lange die gewartet hat, steht als `queue_s` in der
+Antwort.
 
     Drei Transkriptionen gleichzeitig, dieselbe Aufnahme (7,9 s Audio):
       Lauf 1: Schlange 0,000 s, ASR 0,441 s
@@ -136,6 +136,44 @@ gelesen — Eintragen und Streichen wirken ohne Neustart.
 
 `STENO_TOKEN` bleibt daneben gültig und heißt im Log `default`, damit
 bestehende Clients beim Umstieg nicht abreißen.
+
+### Wer zuerst drankommt
+
+Die Wartenden stehen nicht in der Reihenfolge ihrer Ankunft, sondern nach
+Dringlichkeit. Es gibt zwei Stufen: `interactive` (jemand wartet mit der Hand
+über der Tastatur, Voreinstellung) und `batch` (darf auch eine Transkription
+später fertig sein). Angemeldet wird sie entweder pro Aufruf im Feld
+`priority` oder fest am Token — dann als dritte Spalte in `tokens.txt`:
+
+    stapelknecht:5a1c…:batch
+
+Das Token setzt dabei die **Obergrenze**: ein Konsument darf sich selbst
+zurückstellen, aber nicht vordrängeln. Wer im Stapel arbeitet, ist damit nicht
+auf die Höflichkeit des Aufrufers angewiesen.
+
+Laufende Arbeit wird nie unterbrochen. Ein Diktat wartet deshalb höchstens
+eine Transkription lang, egal wie voll die Schlange ist:
+
+    10 Stapeljobs laufen, das Diktat kommt 0,5 s später dazu (/transcribe):
+      alle gleichrangig:      wartet 2,72 s, gesamt 3,02 s
+      Stapel als batch:       wartet 0,11 s, gesamt 0,41 s
+
+    8 Stapeljobs, beide Stufen (/dictate):
+      alle gleichrangig:      wartet 7,08 s, gesamt 8,87 s
+      Stapel als batch:       wartet 0,84 s, gesamt 2,89 s
+
+Die 0,84 s sind kein Ausreißer: läuft nebenher das Sprachmodell auf derselben
+Karte, dauert eine Transkription 1,03 s statt 0,31 s — der Daumen wartet also
+genau eine laufende Erkennung ab, nicht länger.
+
+Damit ein Stapel unter einem stetigen Strom von Diktaten nicht ewig hinten
+steht, zählt Wartezeit gegen die Prioritätsstufe: nach 60 s ist ein Wartender
+eine Stufe aufgerückt. Beide Stufen haben eine eigene Schlange, weil sie
+unabhängig voneinander laufen — ollama arbeitet seine Anfragen zwar ohnehin
+nacheinander ab (einzeln 0,47 s, drei gleichzeitig 0,32/0,64/0,95 s), aber
+strikt nach Ankunft und für uns unsichtbar.
+
+    python3 server/test_priority.py   # prüft Reihenfolge, FIFO, Alterung
 
 ## Tastatur bauen und installieren
 
@@ -205,7 +243,7 @@ Alle POST-Routen nehmen `multipart/form-data` und brauchen den Header
 
 | Route              | Zweck                                                     |
 | ------------------ | --------------------------------------------------------- |
-| `GET /health`      | Modellstatus, verfügbare Sprachmodelle                    |
+| `GET /health`      | Modellstatus, Sprachmodelle, Länge der Schlangen          |
 | `POST /transcribe` | Stufe 1 allein (Rohtranskript)                            |
 | `POST /polish`     | Stufe 2 allein (Text rein, Text raus)                     |
 | `POST /dictate`    | beide Stufen: Audio rein, gemeinter Text raus             |
@@ -214,7 +252,7 @@ Alle POST-Routen nehmen `multipart/form-data` und brauchen den Header
 | `GET /app`         | die Tastatur als APK                                      |
 
 Felder: `audio`, `language`, `prompt`, `context`, `model`, `mode`, `save`,
-`note`. `context` gibt dem Modell mit, worüber gerade gesprochen wird —
+`note`, `priority`. `context` gibt dem Modell mit, worüber gerade gesprochen wird —
 das löst Homophone auf und kostet rund 0,03 s.
 
 Mit `save=1` landet das Diktat als Audio plus JSON in `recordings/` und

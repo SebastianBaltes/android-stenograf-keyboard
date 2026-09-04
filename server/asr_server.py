@@ -15,8 +15,9 @@ import time
 import hmac
 import logging
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -85,38 +86,88 @@ app.add_middleware(
 )
 
 
-def load_tokens() -> dict[str, str]:
-    """token -> Name des Konsumenten. Bei jedem Request frisch gelesen, damit
-    ein neues Projekt ohne Neustart dazukommt oder verschwindet."""
-    known: dict[str, str] = {}
+# Kleiner heisst dringender. INTERACTIVE ist, wo jemand auf den Text wartet
+# und die Hand ueber der Tastatur haelt; BATCH ist Arbeit, die auch eine
+# Transkription spaeter fertig sein darf.
+INTERACTIVE = 0
+BATCH = 1
+PRIOS = {"interactive": INTERACTIVE, "batch": BATCH}
+
+
+def parse_prio(value: str | None) -> int | None:
+    """Name oder Zahl zu einer Prioritaet. None, wenn nicht zu deuten."""
+    v = (value or "").strip().lower()
+    if v in PRIOS:
+        return PRIOS[v]
+    return int(v) if v.isdigit() else None
+
+
+def prio_name(prio: int) -> str:
+    return next((n for n, v in PRIOS.items() if v == prio), str(prio))
+
+
+class Caller(NamedTuple):
+    """Wer anruft und wie dringend es beim Token hinterlegt ist."""
+    name: str
+    prio: int = INTERACTIVE
+
+
+def load_tokens() -> dict[str, Caller]:
+    """token -> Konsument. Bei jedem Request frisch gelesen, damit ein neues
+    Projekt ohne Neustart dazukommt oder verschwindet.
+
+    Eine Zeile ist `name:token` oder `name:token:prioritaet`; das Token selbst
+    darf deshalb keinen Doppelpunkt enthalten.
+    """
+    known: dict[str, Caller] = {}
     if TOKEN:
-        known[TOKEN] = "default"
+        known[TOKEN] = Caller("default")
     try:
         for line in TOKENS_PATH.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or ":" not in line:
                 continue
-            name, tok = line.split(":", 1)
-            if tok.strip():
-                known[tok.strip()] = name.strip() or "?"
+            fields = [f.strip() for f in line.split(":")]
+            name, tok = fields[0], fields[1]
+            if not tok:
+                continue
+            prio = parse_prio(fields[2]) if len(fields) > 2 and fields[2] else INTERACTIVE
+            if prio is None:
+                log.warning("tokens.txt: unbekannte Prioritaet fuer %s, nehme interactive", name)
+                prio = INTERACTIVE
+            known[tok] = Caller(name or "?", prio)
     except FileNotFoundError:
         pass
     return known
 
 
-def check_token(auth: str | None) -> str:
-    """Liefert den Namen des Aufrufers. Ohne jedes Token ist der Dienst offen --
-    das ist eine bewusste Entscheidung des Betreibers, keine Panne."""
+def check_token(auth: str | None) -> Caller:
+    """Liefert den Aufrufer. Ohne jedes Token ist der Dienst offen -- das ist
+    eine bewusste Entscheidung des Betreibers, keine Panne."""
     known = load_tokens()
     if not known:
-        return "offen"
+        return Caller("offen")
     got = (auth or "").removeprefix("Bearer ").strip()
-    for tok, name in known.items():
+    for tok, caller in known.items():
         # Zeitkonstanter Vergleich: ein Dict-Lookup verraet ueber die Laufzeit,
         # wie viele Zeichen stimmen.
         if hmac.compare_digest(got, tok):
-            return name
+            return caller
     raise HTTPException(status_code=401, detail="ungueltiges Token")
+
+
+def resolve_prio(caller: Caller, requested: str | None) -> int:
+    """Prioritaet dieses Aufrufs. Das Token setzt die Obergrenze: ein Konsument
+    darf sich selbst zurueckstellen, aber nicht vordraengeln."""
+    if not requested:
+        return caller.prio
+    want = parse_prio(requested)
+    if want is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unbekannte Prioritaet {requested!r}, erlaubt: "
+                   + ", ".join(PRIOS))
+    return max(caller.prio, want)
 
 
 @app.get("/health")
@@ -129,19 +180,94 @@ def health():
         "glossary_chars": len(load_glossary()),
         "llm_models": semantic.available_models(),
         "llm_default": semantic.DEFAULT_MODEL,
+        "queue_depth": _gpu.depth(),
+        "llm_queue_depth": _llm.depth(),
     }
 
 
-# Eine Transkription zur Zeit. Zwei gleichzeitige Laeufe auf derselben GPU
-# machen beide langsamer, statt einen frueher fertigzustellen -- wer wartet,
-# wartet in der Schlange und nicht im Event-Loop.
-_gpu = threading.Semaphore(1)
+class PriorityLock:
+    """Ein Platz an der GPU, vergeben nach Dringlichkeit statt nach Ankunft.
+
+    Zwei gleichzeitige Laeufe auf derselben Karte machen beide langsamer, statt
+    einen frueher fertigzustellen -- wer wartet, wartet also in dieser Schlange
+    und nicht im Event-Loop. Wird ein Platz frei, bekommt ihn der dringendste
+    Wartende. Laufende Arbeit wird nie unterbrochen: ein Diktat wartet damit
+    hoechstens eine Transkription lang, egal wie voll die Schlange ist.
+
+    Gegen das Verhungern von Stapelarbeit unter einem Strom von Diktaten zaehlt
+    Wartezeit gegen die Prioritaet -- nach [aging_s] Sekunden ist ein Wartender
+    eine Stufe aufgerueckt.
+    """
+
+    def __init__(self, aging_s: float = 60.0):
+        self._m = threading.Lock()
+        self._busy = False
+        self._waiting: list[tuple[int, int, float, threading.Event]] = []
+        self._seq = 0
+        self._aging_s = aging_s
+
+    def acquire(self, prio: int = INTERACTIVE) -> None:
+        with self._m:
+            if not self._busy:
+                self._busy = True
+                return
+            self._seq += 1
+            entry = (prio, self._seq, time.monotonic(), threading.Event())
+            self._waiting.append(entry)
+        entry[3].wait()
+
+    def release(self) -> None:
+        with self._m:
+            if not self._waiting:
+                self._busy = False
+                return
+            now = time.monotonic()
+            # Wartezeit rechnet gegen die Prioritaet, bei Gleichstand gewinnt,
+            # wer laenger da ist.
+            nxt = min(self._waiting,
+                      key=lambda w: (w[0] - (now - w[2]) / self._aging_s, w[1]))
+            self._waiting.remove(nxt)
+            # _busy bleibt True: der Platz wandert direkt weiter, damit sich
+            # kein Dritter dazwischenschiebt.
+            nxt[3].set()
+
+    @contextmanager
+    def slot(self, prio: int = INTERACTIVE):
+        self.acquire(prio)
+        try:
+            yield
+        finally:
+            self.release()
+
+    def depth(self) -> int:
+        with self._m:
+            return len(self._waiting)
+
+
+# Zwei getrennte Schlangen, weil beide Stufen unabhaengig voneinander laufen
+# koennen: Stufe 1 auf der Karte, Stufe 2 in ollama. Ollama arbeitet seine
+# Anfragen selbst nacheinander ab (gemessen: einzeln 0,47 s, drei parallel
+# 0,32/0,64/0,95 s), aber der Reihe nach -- ein Diktat kaeme sonst hinter einem
+# Stapel zu stehen, ohne dass wir es sehen oder aendern koennen.
+_gpu = PriorityLock()
+_llm = PriorityLock()
+
+
+def run_polish(prio: int, **kw) -> dict:
+    """Stufe 2 durch die Schlange. Ergaenzt Wartezeit und Prioritaet."""
+    t_queue = time.perf_counter()
+    with _llm.slot(prio):
+        t_start = time.perf_counter()
+        out = semantic.polish(**kw)
+    out["queue_s"] = round(t_start - t_queue, 3)
+    out["priority"] = prio_name(prio)
+    return out
 
 
 def run_transcribe(raw: bytes, filename: str = "a.webm", language: str | None = None,
                    prompt: str | None = None, save: str | None = None,
                    note: str | None = None, who: str = "?",
-                   t_recv: float | None = None) -> dict:
+                   prio: int = INTERACTIVE, t_recv: float | None = None) -> dict:
     """Stufe 1 ohne HTTP-Beiwerk.
 
     Blockiert waehrend der Erkennung -- gehoert deshalb in einen Worker-Thread
@@ -156,7 +282,7 @@ def run_transcribe(raw: bytes, filename: str = "a.webm", language: str | None = 
     t_recv = time.perf_counter() if t_recv is None else t_recv
     t_queue = time.perf_counter()
     initial_prompt = prompt if prompt is not None else load_glossary()
-    with _gpu:
+    with _gpu.slot(prio):
         t_start = time.perf_counter()
         # faster-whisper dekodiert per PyAV direkt aus dem Puffer -- WebM/Opus,
         # M4A, WAV. Kein ffmpeg-Subprozess, das spart einen Prozessstart Latenz.
@@ -190,6 +316,7 @@ def run_transcribe(raw: bytes, filename: str = "a.webm", language: str | None = 
             "audio_s": round(audio_s, 2),
             "upload_s": round(t_queue - t_recv, 3),
             "queue_s": round(t_start - t_queue, 3),
+            "priority": prio_name(prio),
             "asr_s": round(asr_s, 3),
             "rtf": round(asr_s / audio_s, 3) if audio_s else None,
         },
@@ -206,9 +333,9 @@ def run_transcribe(raw: bytes, filename: str = "a.webm", language: str | None = 
         result["saved"] = stamp
 
     log.info(
-        "[%s] %.1fs audio -> %.2fs asr (rtf %.3f, wartete %.2fs) | %s",
+        "[%s] %.1fs audio -> %.2fs asr (rtf %.3f, wartete %.2fs als %s) | %s",
         who, audio_s, asr_s, asr_s / audio_s if audio_s else 0,
-        result["timing"]["queue_s"], text[:80],
+        result["timing"]["queue_s"], prio_name(prio), text[:80],
     )
     return result
 
@@ -220,13 +347,15 @@ def transcribe(
     prompt: str | None = Form(None),
     save: str | None = Form(None),
     note: str | None = Form(None),
+    priority: str | None = Form(None),
     authorization: str | None = Header(None),
 ):
-    who = check_token(authorization)
+    caller = check_token(authorization)
     t_recv = time.perf_counter()
     return run_transcribe(audio.file.read(), filename=audio.filename or "a.webm",
                           language=language, prompt=prompt, save=save, note=note,
-                          who=who, t_recv=t_recv)
+                          who=caller.name, prio=resolve_prio(caller, priority),
+                          t_recv=t_recv)
 
 
 @app.post("/polish")
@@ -235,15 +364,18 @@ def polish_only(
     context: str = Form(""),
     model: str | None = Form(None),
     mode: str = Form("strong"),
+    priority: str | None = Form(None),
     authorization: str | None = Header(None),
 ):
     """Stufe 2 isoliert -- damit sich die semantische Schicht ohne Mikrofon
     gegen die Testmenge messen laesst."""
-    who = check_token(authorization)
-    out = semantic.polish(text, glossary=load_glossary(), context=context,
-                          model=model, mode=mode)
-    log.info("[%s] polish mode=%s %d Zeichen -> %.2fs", who, mode, len(text),
-             out["llm_s"])
+    caller = check_token(authorization)
+    out = run_polish(resolve_prio(caller, priority), text=text,
+                     glossary=load_glossary(), context=context,
+                     model=model, mode=mode)
+    log.info("[%s] polish mode=%s %d Zeichen -> %.2fs (wartete %.2fs als %s)",
+             caller.name, mode, len(text), out["llm_s"], out["queue_s"],
+             out["priority"])
     return out
 
 
@@ -252,6 +384,7 @@ def correct(
     text: str = Form(...),
     context: str = Form(""),
     model: str | None = Form(None),
+    priority: str | None = Form(None),
     authorization: str | None = Header(None),
 ):
     """Getippten Text korrigieren: Rechtschreibung, Grammatik, Ausdruck.
@@ -260,10 +393,13 @@ def correct(
     /polish, nur ohne die Diktat-Sonderregeln -- "Komma" und "nein" sind hier
     gewoehnliche Woerter. Identisch zu /polish mit mode=text.
     """
-    who = check_token(authorization)
-    out = semantic.polish(text, glossary=load_glossary(), context=context,
-                          model=model, mode="text")
-    log.info("[%s] correct %d Zeichen -> %.2fs", who, len(text), out["llm_s"])
+    caller = check_token(authorization)
+    out = run_polish(resolve_prio(caller, priority), text=text,
+                     glossary=load_glossary(), context=context,
+                     model=model, mode="text")
+    log.info("[%s] correct %d Zeichen -> %.2fs (wartete %.2fs als %s)",
+             caller.name, len(text), out["llm_s"], out["queue_s"],
+             out["priority"])
     return out
 
 
@@ -277,6 +413,7 @@ def dictate(
     context: str = Form(""),
     model: str | None = Form(None),
     mode: str = Form("strong"),
+    priority: str | None = Form(None),
     authorization: str | None = Header(None),
 ):
     """Beide Stufen: Audio rein, gemeinter Text raus.
@@ -284,16 +421,18 @@ def dictate(
     [mode] "off" ueberspringt Stufe 2 vollstaendig -- dann kostet das Diktat
     nur die Erkennung, und der Text kommt so, wie er gesprochen wurde.
     """
-    who = check_token(authorization)
+    caller = check_token(authorization)
+    prio = resolve_prio(caller, priority)
     t_recv = time.perf_counter()
     asr = run_transcribe(audio.file.read(), filename=audio.filename or "a.webm",
                          language=language, prompt=prompt, save=save, note=note,
-                         who=who, t_recv=t_recv)
-    sem = semantic.polish(asr["text"], glossary=load_glossary(),
-                          context=context, model=model, mode=mode)
+                         who=caller.name, prio=prio, t_recv=t_recv)
+    sem = run_polish(prio, text=asr["text"], glossary=load_glossary(),
+                     context=context, model=model, mode=mode)
     asr["raw_text"] = asr["text"]
     asr["text"] = sem["text"]
     asr["timing"]["llm_s"] = sem["llm_s"]
+    asr["timing"]["llm_queue_s"] = sem["queue_s"]
     asr["timing"]["total_s"] = round(asr["timing"]["asr_s"] + sem["llm_s"], 3)
     asr["llm"] = {k: v for k, v in sem.items() if k != "text"}
     return asr

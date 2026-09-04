@@ -77,6 +77,44 @@ Vergleich über `hmac.compare_digest`. `STENO_TOKEN` bleibt als `default`
 gültig. `/health` prüft weiterhin nichts -- das war schon vorher so und ist
 für Monitoring gewollt.
 
+## Prioritätsschlange (04.09.2026)
+
+Der Semaphor gab den Platz an der GPU in Ankunftsreihenfolge weiter -- ein
+Diktat stand damit hinter jedem Stapeljob, der zufällig vorher da war.
+`PriorityLock` ersetzt ihn: Wartende hängen in einer Liste, beim Freiwerden
+bekommt der dringendste den Platz direkt zugereicht (`_busy` bleibt dabei
+`True`, sonst schiebt sich ein Neuankömmling dazwischen). Zwei Stufen,
+`interactive` (0, Vorgabe) und `batch` (1), pro Aufruf im Feld `priority` oder
+fest als dritte Spalte in `tokens.txt`. `resolve_prio()` nimmt das Maximum
+beider Werte -- das Token ist die Obergrenze, ein Aufrufer kann sich also
+zurückstellen, aber nicht vordrängeln.
+
+Gegen Verhungern zählt Wartezeit gegen die Stufe: der Schlüssel ist
+`prio - wartezeit / 60 s`, nach einer Minute ist ein Wartender eine Stufe
+aufgerückt. Bei Gleichstand entscheidet die Ankunft (FIFO bleibt erhalten).
+Laufende Arbeit wird nie unterbrochen.
+
+Gemessen (10 Stapeljobs laufen, Diktat kommt 0,5 s später):
+
+| Route | Stapel gleichrangig | Stapel als `batch` |
+|---|---|---|
+| `/transcribe` | wartet 2,72 s, gesamt 3,02 s | wartet 0,11 s, gesamt 0,41 s |
+| `/dictate` (8 Jobs) | wartet 7,08 s, gesamt 8,87 s | wartet 0,84 s, gesamt 2,89 s |
+
+Die 0,84 s erklären sich aus der GPU-Konkurrenz: läuft ollama nebenher, dauert
+eine Transkription 1,03 s statt 0,31 s. Der Daumen wartet also exakt eine
+laufende Erkennung ab.
+
+Stufe 2 hat eine eigene Schlange (`_llm`), weil beide Stufen unabhängig
+voneinander laufen können. Ollama serialisiert selbst (einzeln 0,47 s, drei
+parallel 0,32/0,64/0,95 s), aber strikt nach Ankunft -- ohne eigene Schlange
+stünde ein Diktat unsichtbar hinter einem Stapel. Kostet damit keinen
+Durchsatz, nur Ordnung.
+
+`server/test_priority.py` schneidet die Klasse per `ast` aus dem Server heraus
+und prüft sie ohne GPU und ohne Modell: Überholen, FIFO bei Gleichstand,
+Alterung, 200 Zugriffe ohne verlorenen Platz.
+
 ## Korrekturstufen (`mode`, seit 29.08.2026)
 
 `/dictate` und `/polish` nehmen `mode` entgegen, Vorgabe `strong`:

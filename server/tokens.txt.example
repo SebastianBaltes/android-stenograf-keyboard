@@ -1,9 +1,14 @@
 # Ein Token je Konsument -- so laesst sich im Log zuordnen, wer den Dienst
 # nutzt, und ein einzelner Zugang widerrufen, ohne alle anderen anzufassen.
-# Format: name:token   (Zeilen mit # werden ueberlesen)
+# Format: name:token[:prioritaet]   (Zeilen mit # werden ueberlesen)
+# Prioritaet: interactive (Vorgabe, jemand wartet auf den Text) oder batch
+# (darf hinter Diktaten anstehen). Ein Aufruf darf sich per Feld `priority`
+# selbst zurueckstellen, aber nicht ueber den Wert hier hinaus vordraengeln.
+# Das Token selbst darf keinen Doppelpunkt enthalten.
 # Token erzeugen: openssl rand -hex 16
 #
 # Die Datei wird bei jedem Request neu gelesen: Eintragen oder Streichen
 # wirkt sofort, ohne Neustart.
 keyboard:CHANGEME
 meinprojekt:CHANGEME
+stapelknecht:CHANGEME:batch
